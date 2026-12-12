@@ -12,6 +12,31 @@ export function createMockBridge(overrides) {
         plan: 'pro',
         ...overrides,
     };
+    // In-memory store for local development (nothing syncs; changes are 'local').
+    const records = new Map();
+    const listeners = new Set();
+    const key = (c, id) => `${c}\u0000${id}`;
+    const notify = (collection, id) => {
+        for (const l of listeners) {
+            if (!l.collections || l.collections.has(collection))
+                l.handler({ collection, id, source: 'local' });
+        }
+    };
+    const onChange = (collections, handler) => {
+        const entry = { collections: collections ? new Set(collections) : null, handler };
+        listeners.add(entry);
+        return () => {
+            listeners.delete(entry);
+        };
+    };
+    const mockStatus = {
+        state: 'idle',
+        online: true,
+        pending: 0,
+        pendingForApp: 0,
+        lastSyncAt: null,
+        lastError: null,
+    };
     return {
         auth: {
             getCurrentUser: async () => mockUser,
@@ -35,8 +60,37 @@ export function createMockBridge(overrides) {
             },
             setBadgeCount: async () => { },
         },
+        store: {
+            get: async (collection, id) => records.get(key(collection, id)) ?? null,
+            put: async (collection, id, data) => {
+                const rec = {
+                    collection,
+                    id,
+                    data: structuredClone(data),
+                    synced: true,
+                    updatedAt: Date.now(),
+                };
+                records.set(key(collection, id), rec);
+                notify(collection, id);
+                return rec;
+            },
+            delete: async (collection, id) => {
+                const deleted = records.delete(key(collection, id));
+                if (deleted)
+                    notify(collection, id);
+                return { deleted };
+            },
+            list: async (collection, options) => [...records.values()]
+                .filter((r) => r.collection === collection && r.id > (options?.after ?? ''))
+                .sort((a, b) => (a.id < b.id ? -1 : 1))
+                .slice(0, Math.min(options?.limit ?? 100, 1000)),
+            onChange,
+        },
         sync: {
-            subscribe: () => () => { },
+            subscribe: (channel, handler) => onChange([channel], handler),
+            status: async () => mockStatus,
+            syncNow: async () => ({ ok: true }),
+            onStatus: () => () => { },
         },
         billing: {
             hasEntitlement: async () => true,
